@@ -14,7 +14,7 @@ import { playbackPrefs, playbackSettingsPatch } from '../core/playback_prefs.js'
 import { useCloudStore } from '../stores/cloud';
 import CloudSyncChoiceDialog from './CloudSyncChoiceDialog.vue';
 import { updateBlocker } from '../core/updateGuard';
-import { updatePrompt, updateFailure, installerDownloadUrl, transferDetails } from '../core/updatePrompt.js';
+import { updatePrompt, updateFailure, transferDetails } from '../core/updatePrompt.js';
 import { t, setLang, getLang } from '../core/i18n.js';
 // P1-14 B4：设置可搜索（索引是纯逻辑，见 core/settings_index.js）
 import { SETTINGS_INDEX, searchSettings } from '../core/settings_index.js';
@@ -353,7 +353,7 @@ function updSize(bytes) {
   return Number.isFinite(n) && n > 0 ? (n / 1048576).toFixed(1) + ' MiB' : '';
 }
 function updMethod(kind) {
-  return kind === 'delta' ? t('优先使用差分包') : kind === 'installer' ? t('完整安装包') : t('完整程序包');
+  return kind === 'installer' ? t('完整安装包') : t('完整程序包');
 }
 // Shared diagnostics deliberately omit raw messages, paths, URLs and process IDs.
 function updateDiagnostics(result) {
@@ -475,9 +475,8 @@ async function updLaunch() {
       latest, channel: r.channel === 'beta' ? 'beta' : 'stable', webSource: r.webSource || r.source,
       kind: r.plan?.kind || 'installer',
       bytes: Number(r.plan?.bytes) || 0,
-      fallbackBytes: Number(r.plan?.fallbackBytes) || 0,
     };
-    if (!bridge.update || !bridge.update.launchUpdater) { upd.status = t('当前环境不支持增量更新器'); upd.failed = true; return; }
+    if (!bridge.update || !bridge.update.launchKachina) { upd.status = t('当前环境不支持增量更新器'); upd.failed = true; return; }
     const protection = await bridge.update.protectionStatus?.();
     const last = protection?.result;
     if (last?.phase === 'rollbackFailed' || (last?.phase === 'rolledBack' && last.version === latest)) {
@@ -490,22 +489,18 @@ async function updLaunch() {
     if (blocker) { upd.status = updateFailure({ code: blocker }); return; }
     const ok = await app.confirmDialog({ msg: updatePrompt(r, protection) });
     if (!ok) { upd.status = t('已取消'); return; }
-    if (r.plan?.kind === 'installer') {
-      bridge.update.openExternal(installerDownloadUrl(r.channel, r.webSource || downloadSource.value));
-      upd.status = t('请使用完整安装包覆盖安装');
-      return;
-    }
-    upd.status = t('正在启动更新器…');
     // 传「这个 latest 实际来自哪个通道」：测试通道下当时若没有测试版，latest 来自正式通道
     // ★ 正式通道用户永远传 stable —— 不信任响应里的 channel（可能已被发布侧污染）。
     const launchChannel = userChannel === 'stable' ? 'stable' : (r.channel || userChannel);
-    const rr = await bridge.update.launchUpdater(launchChannel, latest);
-    if (rr && rr.ok) {
-      upd.status = t('更新包已校验，应用即将重启。');
+    upd.status = t('正在启动更新器…');
+    const cr = await bridge.update.launchKachina(launchChannel, latest)
+      .catch(e => ({ ok: false, error: String((e && e.message) || e) }));
+    if (cr && cr.ok) {
+      upd.status = t('更新器已启动，应用即将退出…');
       upd.launched = true;
     } else {
-      upd.status = updateFailure(rr);
-      updateDetail.value = updateDiagnostics({ ...rr, version: latest });
+      upd.status = updateFailure(cr);
+      updateDetail.value = updateDiagnostics({ ...cr, version: latest });
       upd.failed = true;
     }
   } catch (e) {
@@ -2184,7 +2179,6 @@ onBeforeUnmount(() => {
           <div v-if="updateInfo" class="small" style="margin-top:10px;padding:8px 10px;border:1px solid var(--hairline);border-radius:var(--r-sm);color:var(--stone);white-space:pre-wrap;overflow-wrap:anywhere">
             <div>{{ t('目标版本') }}: {{ updateInfo.latest }} · {{ t('更新通道') }}: {{ updateInfo.channel === 'beta' ? t('测试版') : t('正式版') }}</div>
             <div>{{ t('更新方式') }}: {{ updMethod(updateInfo.kind) }}<template v-if="updateInfo.bytes"> · {{ t('下载量') }}: {{ updSize(updateInfo.bytes) }}</template></div>
-            <div v-if="updateInfo.kind === 'delta' && updateInfo.fallbackBytes">{{ t('差分失败时额外下载完整程序包') }}: {{ updSize(updateInfo.fallbackBytes) }}</div>
             <div>{{ t('安装更新会重启应用，请先保存工程。') }}</div>
           </div>
           <div style="display:flex;gap:var(--sp-2);margin-top:10px;flex-wrap:wrap;align-items:center">

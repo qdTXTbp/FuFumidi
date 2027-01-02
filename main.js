@@ -44,7 +44,8 @@ const {
 const { createEngineService } = require('./main/engine');
 const { DEFAULT_SETTINGS, SETTINGS_PATH, readSettings, writeSettings } = require('./main/settings');
 const { registerUpdateIpc } = require('./main/update');
-const { verifyStartup, acknowledge: acknowledgeUpdate, recoverInterrupted } = require('./main/update-transaction');
+const { verifyStartup: verifyLegacyUpdateStartup, acknowledge: acknowledgeLegacyUpdate } = require('./main/update-transaction');
+const KachinaUpdate = require('./main/kachina-update');
 const { registerScoreIpc } = require('./main/score');
 const { registerOmrIpc } = require('./main/omr');
 const { createPluginService } = require('./main/plugins');
@@ -160,26 +161,51 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
-    try {
-      if (await recoverInterrupted(app)) return;
-    } catch (error) {
-      console.error('[update] recovery failed:', error);
-      app.exit(1);
-      return;
-    }
     DbService = createDbService({ app, path, fs });
     let startup;
+    let kachinaStartup;
+    // 兼容 7.9.1 及更早版本的升级交接：旧版本自己的更新 worker 以 FUFUMIDI_UPDATE_TOKEN
+    // 启动新版本，新版本只需完成校验并回执 ready；新版自身的更新全部走 Kachina。
     if (process.env.FUFUMIDI_UPDATE_TOKEN) {
       try {
-        startup = await verifyStartup({ app, dataRoot: fs.realpathSync(Paths.dataRoot()), db: DbService });
+        startup = await verifyLegacyUpdateStartup({ app, dataRoot: fs.realpathSync(Paths.dataRoot()), db: DbService });
       } catch (error) {
         console.error('[update] preflight failed:', error);
+        app.exit(1);
+        return;
+      }
+    } else if (process.env.FUFUMIDI_KACHINA_TOKEN) {
+      try {
+        kachinaStartup = await KachinaUpdate.verifyStartup({
+          app,
+          dataRoot: fs.realpathSync(Paths.dataRoot()),
+          db: DbService,
+          token: process.env.FUFUMIDI_KACHINA_TOKEN,
+          stateDir: process.env.FUFUMIDI_KACHINA_STATE,
+        });
+      } catch (error) {
+        console.error('[update] kachina preflight failed:', error);
+        KachinaUpdate.reportFailure({
+          stateDir: process.env.FUFUMIDI_KACHINA_STATE,
+          token: process.env.FUFUMIDI_KACHINA_TOKEN,
+          error,
+        });
         app.exit(1);
         return;
       }
     }
     configureSession({ session, dialog, app });
     try { installLogging({ app, dir: Paths.logDir(), fs }); } catch (e) { try { require('./main/log').write('WARN', 'optional failure', String((e && e.stack) || e)); } catch (_) { /* log failure ignored */ } }
+    // 更新器自愈：旧事务更新（≤7.9.1）不会替换安装根的 FuFumidi.update.exe，
+    // 启动时把随包副本（resources/app.asar.unpacked/updater/）同步过去。
+    try {
+      const updaterSync = KachinaUpdate.syncBundledUpdater({ app });
+      if (updaterSync && updaterSync.updated) {
+        try { require('./main/log').write('INFO', 'updater sync', 'synced bundled updater'); } catch (_) { /* 日志失败不影响启动 */ }
+      }
+    } catch (error) {
+      try { require('./main/log').write('WARN', 'updater sync failed', String((error && error.message) || error)); } catch (_) { /* 日志失败不影响启动 */ }
+    }
     registerSystemIpc({ ipcMain, integrity, BrowserWindow, path, shell, app, fs, spawnEngine, dialog });
     registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, fs, net, readSettings, writeSettings, getDb: () => DbService });
     // 热补丁：与版本更新解耦的小改动通道，启动后延迟自动验签+静默应用。
@@ -429,16 +455,39 @@ if (!gotLock) {
     const refreshIcons = afterUpdate => require('./main/windows-brand').refreshBrand({
       app, win: mainWin, shell, rootDir: __dirname, appId: APP_ID, afterUpdate,
     }).catch(err => console.warn('[icons]', err.code || err.message));
-    if (!process.env.FUFUMIDI_UPDATE_TOKEN) mainWin.webContents.once('did-finish-load', () => void refreshIcons(false));
-    if (process.env.FUFUMIDI_UPDATE_TOKEN) {
+    if (!startup && !kachinaStartup) mainWin.webContents.once('did-finish-load', () => void refreshIcons(false));
+    if (startup) {
       const onUpdateReady = (event) => {
         if (event.sender !== mainWin.webContents) return;
         ipcMain.removeListener('app:ui-ready', onUpdateReady);
-        Promise.resolve().then(() => acknowledgeUpdate({ ...startup, db: DbService }))
+        Promise.resolve().then(() => acknowledgeLegacyUpdate({ ...startup, db: DbService }))
           .then(() => refreshIcons(true))
           .catch((error) => { console.error('[update] startup verification failed:', error); app.exit(1); });
       };
       ipcMain.on('app:ui-ready', onUpdateReady);
+    } else if (kachinaStartup) {
+      const onKachinaReady = (event) => {
+        if (event.sender !== mainWin.webContents) return;
+        ipcMain.removeListener('app:ui-ready', onKachinaReady);
+        try {
+          KachinaUpdate.acknowledge({
+            stateDir: kachinaStartup.stateDir,
+            token: kachinaStartup.token,
+            db: DbService,
+            dataRoot: kachinaStartup.dataRoot,
+            offlineDataRoot: kachinaStartup.offlineDataRoot,
+          });
+        } catch (error) {
+          console.error('[update] kachina confirmation failed:', error);
+          KachinaUpdate.reportFailure({
+            stateDir: kachinaStartup.stateDir,
+            token: kachinaStartup.token,
+            error,
+          });
+          app.exit(1);
+        }
+      };
+      ipcMain.on('app:ui-ready', onKachinaReady);
     }
     if (!noSplash) {
       ipcMain.on('app:ui-ready', () => finishSplash());

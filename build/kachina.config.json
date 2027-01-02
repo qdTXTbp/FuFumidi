@@ -81,5 +81,6 @@
   "userDataPath": [],
   "extraUninstallPath": [],
   "uacStrategy": "prefer-user",
-  "runtimes": []
+  "runtimes": [],
+  "verifyUpdateSignature": true
 }

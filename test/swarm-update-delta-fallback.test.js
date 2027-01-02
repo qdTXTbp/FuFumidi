@@ -1,12 +1,10 @@
 'use strict';
 
-// Swarm coverage for checklist line 24: after a delta verification failure the
-// update transaction must try the independent full program package, and a
-// failing full package must surface UPDATE_FAILED without launching anything.
-// The downloader is replaced with an in-memory writer so no real network is
-// needed; signature verification is real except in the delta-failure case where
-// the verification result itself is what we inject. Signature primitives have
-// their own coverage in scripts/test-update-sign.mjs.
+// Kachina 自动更新交接（update:launchKachina）：
+// 应用不再自己下载/暂存/替换文件，只负责门禁检查、准备状态目录与曲库备份清单，
+// 然后以 `-I --source <id> --auto-relaunch --state-dir <dir> --backup-file <file>...`
+// 拉起随包的 FuFumidi.update.exe，并在短暂延迟后退出释放文件占用。
+// 下载、验签、替换、重启确认与回滚都发生在更新器内部（native/session/relaunch.rs）。
 // Run with: env -u ELECTRON_RUN_AS_NODE node --test test/swarm-update-delta-fallback.test.js
 
 const assert = require('node:assert/strict');
@@ -14,100 +12,89 @@ const { test, after } = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
 
-const e2eRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fufumidi-swarm-delta-'));
+const e2eRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fufumidi-swarm-kachina-'));
 fs.mkdirSync(path.join(e2eRoot, 'temp'), { recursive: true });
 process.env.FUFUMIDI_E2E_DATA_ROOT = e2eRoot;
 delete process.env.FUFUMIDI_UPDATE_TOKEN;
 
-let downloads = [];
-let downloadMode = 'ok';
-const fakeFastDownload = () => ({
-  downloadFast: async (opts) => {
-    const chosen = (opts.urls || []).find((u) => String(u).includes('.zip'));
-    const from = chosen && /from-6\.7\.16\.zip/.test(chosen);
-    downloads.push({ label: opts.label, fromDelta: !!from, dest: opts.dest, expectSize: opts.expectSize });
-    if (downloadMode === 'throw') throw new Error('simulated download failure');
-    const bytes = Buffer.from(from ? 'delta archive bytes' : 'full archive bytes', 'utf8');
-    fs.mkdirSync(path.dirname(opts.dest), { recursive: true });
-    fs.writeFileSync(opts.dest, bytes);
-    if (opts.onProgress) opts.onProgress({ received: bytes.length, total: bytes.length, done: false });
-    return { size: bytes.length, total: bytes.length, host: 'fixture', segments: 1 };
-  },
-});
-const fastPath = require.resolve('../main/fast-download');
-require.cache[fastPath] = { id: fastPath, filename: fastPath, loaded: true, exports: fakeFastDownload };
-
-const realSign = require('../main/update_sign.js');
-let verifyImpl = realSign.verifyManifest;
-const signPath = require.resolve('../main/update_sign.js');
-require.cache[signPath].exports = { ...realSign, verifyManifest: (opts) => verifyImpl(opts) };
-
-const { registerUpdateIpc } = require('../main/update.js');
 const Transaction = require('../main/update-transaction.js');
-const Paths = require('../main/paths.js');
+const { registerUpdateIpc } = require('../main/update.js');
 
 after(() => { fs.rmSync(e2eRoot, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
 
 const VERSION = '7.0.1';
 const CURRENT = '6.7.16';
-const DELTA_ZIP = 'FuFumidi.Update.from-' + CURRENT + '.zip';
-const DELTA_MANIFEST = 'update-transaction-from-' + CURRENT + '.json';
-const FULL_ZIP = 'FuFumidi.Update.zip';
-const FULL_MANIFEST = 'update-transaction-manifest.json';
-const GH = 'https://github.com/qdTXTbp/FuFumidi/releases/download/v' + VERSION + '/';
 
-function asset(name) { return { name, browser_download_url: GH + name, size: 100 }; }
-
-function fullManifest(file, bytes, overrides = {}) {
-  return {
-    format: realSign.FORMAT, version: VERSION, file,
-    size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
-    sig: Buffer.alloc(64, 2).toString('base64'), ...overrides,
+let seq = 0;
+function fixture(t, { settings: overrides = {}, ensurePersisted = () => true, withExe = true } = {}) {
+  const root = path.join(e2eRoot, 'case-' + (++seq));
+  const installRoot = path.join(root, 'install');
+  const userData = path.join(root, 'userdata');
+  fs.mkdirSync(installRoot, { recursive: true });
+  fs.mkdirSync(userData, { recursive: true });
+  if (withExe) fs.writeFileSync(path.join(installRoot, 'FuFumidi.update.exe'), 'stub-updater');
+  const settings = { update_channel: 'stable', download_source: 'auto', ...overrides };
+  const prevRoot = process.env.FUFUMIDI_INSTALL_ROOT;
+  process.env.FUFUMIDI_INSTALL_ROOT = installRoot;
+  t.after(() => {
+    if (prevRoot === undefined) delete process.env.FUFUMIDI_INSTALL_ROOT;
+    else process.env.FUFUMIDI_INSTALL_ROOT = prevRoot;
+  });
+  const dbPath = path.join(root, 'library.sqlite');
+  const jsonPath = path.join(root, 'library.json');
+  const db = {
+    status: async () => ({ ok: true, mode: 'sqlite', dbPath, jsonPath }),
+    ensurePersisted: () => { const r = ensurePersisted(); if (r && typeof r.then === 'function') return r; return r; },
+    expectUpdateExit() {},
   };
-}
-
-function netFor(manifests, assets) {
-  const release = { tag_name: 'v' + VERSION, prerelease: false, assets, body: '' };
-  return {
-    fetch: async (url) => {
-      const s = String(url);
-      if (s.includes('latest.yml')) return { ok: true, text: async () => 'version: ' + VERSION + '\nfiles:\n' };
-      if (s.includes('releases/latest')) return { ok: true, json: async () => release };
-      for (const [name, manifest] of Object.entries(manifests)) {
-        if (s.includes(name)) {
-          if (!manifest) return { ok: false, status: 404 };
-          return { ok: true, text: async () => JSON.stringify(manifest) };
-        }
-      }
-      return { ok: false, status: 404 };
-    },
-  };
-}
-
-function handlersFor(net) {
   const handlers = {};
+  const quits = [];
   registerUpdateIpc({
     ipcMain: { handle: (name, fn) => { handlers[name] = fn; }, on() {}, removeListener() {} },
     shell: {},
     BrowserWindow: { fromWebContents: () => null },
-    app: { isPackaged: true, getVersion: () => CURRENT, quit() {} },
-    path, fs, net,
-    readSettings: () => ({ update_channel: 'stable' }),
-    writeSettings: () => {},
-    getDb: () => ({
-      status: async () => ({ ok: true, mode: 'sqlite', dbPath: path.join(e2eRoot, 'lib.sqlite'), jsonPath: path.join(e2eRoot, 'lib.json') }),
-      ensurePersisted: () => true,
-      expectUpdateExit: () => {},
-    }),
+    app: { isPackaged: true, getVersion: () => CURRENT, getPath: () => userData, quit: () => quits.push(Date.now()) },
+    path, fs,
+    net: { fetch: async () => ({ ok: false, status: 404 }) },
+    readSettings: () => settings,
+    writeSettings: (next) => Object.assign(settings, next),
+    getDb: () => db,
   });
-  return handlers;
-}
-
-function eventAndProgress() {
-  const progress = [];
-  return { progress, event: { sender: { isDestroyed: () => false, send: (channel, payload) => progress.push([channel, payload]) } } };
+  // 更新锁在进程内是单例；测试用独立计数模拟，避免一个用例占住后续用例的锁。
+  let locked = false;
+  t.mock.method(Transaction, 'acquire', () => {
+    if (locked) return null;
+    locked = true;
+    return () => { locked = false; };
+  });
+  const stateDir = path.join(userData, 'kachina-update');
+  const spawns = [];
+  const spawnMode = { value: 'ok' };
+  t.mock.method(require('node:child_process'), 'spawn', (exe, args, options) => {
+    spawns.push({ exe, args, options });
+    if (spawnMode.value === 'throw') throw new Error('spawn exploded');
+    const child = new EventEmitter();
+    child.unref = () => {};
+    process.nextTick(() => {
+      if (spawnMode.value === 'error') child.emit('error', new Error('ENOENT'));
+      else child.emit('spawn');
+    });
+    return child;
+  });
+  return {
+    handlers, installRoot, userData, stateDir, dbPath, jsonPath, spawns, quits, spawnMode,
+    launch: (channel = 'stable', version = VERSION) => handlers['update:launchKachina'](null, channel, version),
+    writeResult: (value) => {
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(path.join(stateDir, 'result.json'), JSON.stringify(value));
+    },
+    writeBadVersions: (list) => {
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(path.join(stateDir, 'bad-versions.json'), JSON.stringify(list));
+    },
+  };
 }
 
 function assertLockReleased() {
@@ -116,110 +103,111 @@ function assertLockReleased() {
   release();
 }
 
-test('L24 delta verification failure falls through to the independent full package', async (t) => {
-  downloads = []; downloadMode = 'ok';
-  const deltaBytes = Buffer.from('delta archive bytes');
-  const fullBytes = Buffer.from('full archive bytes');
-  const assets = [asset(DELTA_ZIP), asset(DELTA_MANIFEST), asset(FULL_ZIP), asset(FULL_MANIFEST)];
-  const manifests = {
-    [DELTA_MANIFEST]: fullManifest(DELTA_ZIP, deltaBytes),
-    [FULL_MANIFEST]: fullManifest(FULL_ZIP, fullBytes),
-  };
-  verifyImpl = async ({ manifest }) => {
-    if (manifest.file === DELTA_ZIP) return { ok: false, error: '签名验证失败' };
-    return { ok: true, version: manifest.version };
-  };
-  const prepared = [];
-  t.mock.method(Transaction, 'prepare', (opts) => {
-    prepared.push(opts);
-    const work = fs.mkdtempSync(path.join(e2eRoot, '.fufumidi-update-'));
-    return { work, stagingBytes: 42, token: 'swarm-token', files: ['resources/app.asar'], hashes: {} };
-  });
-  const handlers = handlersFor(netFor(manifests, assets));
-  const { event, progress } = eventAndProgress();
-  const result = await handlers['update:launchUpdater'](event, 'stable', VERSION);
-  // launchUpdater has no window to answer the restart check, so a staged full
-  // package ends in the safe CHECK_FAILED branch (staged work directory removed).
-  assert.equal(result.ok, false, JSON.stringify(result));
-  assert.equal(result.code, 'CHECK_FAILED', JSON.stringify(result));
-  assert.equal(downloads.length, 2, 'delta then full package both attempted');
-  assert.equal(downloads[0].fromDelta, true);
-  assert.equal(downloads[1].fromDelta, false);
-  assert.equal(prepared.length, 1, 'prepare only gets the passing full package');
-  assert.equal(prepared[0].baseVersion, undefined, 'full package is prepared independently of the base');
-  assert.equal(prepared[0].version, VERSION);
-  assert.equal(fs.existsSync(prepared[0].work), false, 'aborted staged work directory is removed');
-  const phases = progress.filter(([channel]) => channel === 'update:protectionProgress').map(([, payload]) => payload.phase)
-    .filter((phase, i, all) => i === 0 || phase !== all[i - 1]);
-  assert.deepEqual(phases, ['downloading', 'validating', 'fallback', 'downloading', 'validating', 'preparing', 'staged']);
+test('launch spawns the bundled Kachina updater with auto-relaunch state and library backups, then quits', async (t) => {
+  const f = fixture(t);
+  const result = await f.launch('stable', VERSION);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.launching, true);
+  assert.equal(result.source, 'cnb', 'auto download preference starts with CNB');
+  assert.equal(result.stateDir, f.stateDir);
+  assert.equal(f.spawns.length, 1);
+  const [call] = f.spawns;
+  assert.equal(call.exe, path.join(f.installRoot, 'FuFumidi.update.exe'));
+  assert.equal(call.options.cwd, f.installRoot);
+  assert.equal(call.options.detached, true);
+  const args = call.args;
+  assert.deepEqual(args.slice(0, 2), ['-I', '--source']);
+  assert.equal(args[2], 'cnb');
+  const idx = (flag) => args.indexOf(flag);
+  assert.ok(idx('--auto-relaunch') > 0);
+  assert.equal(args[idx('--state-dir') + 1], f.stateDir);
+  assert.equal(args[idx('--confirm-timeout') + 1], '90');
+  const backups = args.reduce((out, a, i) => (a === '--backup-file' ? [...out, args[i + 1]] : out), []);
+  assert.deepEqual(backups, [f.dbPath, f.jsonPath], 'library SQLite and JSON are handed to the updater for backup/rollback');
+  assert.equal(fs.existsSync(f.stateDir), true);
+  assert.equal(f.quits.length, 0, 'the app must stay alive while the updater starts');
+  await new Promise((r) => setTimeout(r, 650));
+  assert.equal(f.quits.length, 1, 'the app quits shortly after the updater takes over');
+});
+
+test('beta channel and GitHub-first preference map to the beta source id', async (t) => {
+  const f = fixture(t, { settings: { update_channel: 'beta', download_source: 'github' } });
+  const result = await f.launch('beta', VERSION);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.source, 'github-beta');
+  const args = f.spawns[0].args;
+  assert.equal(args[args.indexOf('--source') + 1], 'github-beta');
+});
+
+test('missing Kachina updater reports COMPAT_MISSING without spawning or holding the lock', async (t) => {
+  const f = fixture(t, { withExe: false });
+  const result = await f.launch('stable', VERSION);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'COMPAT_MISSING');
+  assert.equal(f.spawns.length, 0);
+  assert.equal(f.quits.length, 0);
   assertLockReleased();
 });
 
-test('L24 full package with a tampered manifest fails closed as UPDATE_FAILED and removes the archive', async (t) => {
-  downloads = []; downloadMode = 'ok';
-  verifyImpl = realSign.verifyManifest;
-  const fullBytes = Buffer.from('full archive bytes');
-  const assets = [asset(FULL_ZIP), asset(FULL_MANIFEST)];
-  const manifest = fullManifest(FULL_ZIP, fullBytes, { sha256: '0'.repeat(64) });
-  const prepared = [];
-  const prepareMock = t.mock.method(Transaction, 'prepare', (opts) => { prepared.push(opts); throw new Error('must not prepare'); });
-  const handlers = handlersFor(netFor({ [FULL_MANIFEST]: manifest }, assets));
-  const { event, progress } = eventAndProgress();
-  const result = await handlers['update:launchUpdater'](event, 'stable', VERSION);
-  assert.equal(result.ok, false, JSON.stringify(result));
-  assert.equal(result.code, 'UPDATE_FAILED');
-  assert.equal(result.phase, 'validating');
-  assert.match(result.error, /sha256 不符/);
-  assert.equal(prepared.length, 0, 'prepare is never called for an unverified archive');
-  assert.equal(prepareMock.mock.callCount(), 0);
-  assert.equal(downloads.length, 1, 'there is no delta package for this base, only the full one');
-  const dest = path.join(Paths.tempDir(), 'fufumidi-update', VERSION, FULL_ZIP);
-  assert.equal(fs.existsSync(dest), false, 'rejected archive is deleted after verification failure');
-  assert.ok(progress.some(([, payload]) => payload.phase === 'validating'));
+test('a previous failed rollback blocks any further auto update with RECOVERY_REQUIRED', async (t) => {
+  const f = fixture(t);
+  f.writeResult({ phase: 'rollbackFailed', version: VERSION });
+  const result = await f.launch('stable', VERSION);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'RECOVERY_REQUIRED');
+  assert.equal(f.spawns.length, 0);
   assertLockReleased();
 });
 
-test('L24 full package with a forged signature (matching sha256) fails closed as UPDATE_FAILED', async (t) => {
-  downloads = []; downloadMode = 'ok';
-  verifyImpl = realSign.verifyManifest;
-  const fullBytes = Buffer.from('full archive bytes');
-  const assets = [asset(FULL_ZIP), asset(FULL_MANIFEST)];
-  const manifest = fullManifest(FULL_ZIP, fullBytes, { sig: Buffer.alloc(64, 9).toString('base64') });
-  const prepareMock = t.mock.method(Transaction, 'prepare', () => { throw new Error('must not prepare'); });
-  const handlers = handlersFor(netFor({ [FULL_MANIFEST]: manifest }, assets));
-  const { event } = eventAndProgress();
-  const result = await handlers['update:launchUpdater'](event, 'stable', VERSION);
-  assert.equal(result.ok, false, JSON.stringify(result));
-  assert.equal(result.code, 'UPDATE_FAILED');
-  assert.equal(result.phase, 'validating');
-  assert.match(result.error, /签名验证失败/);
-  assert.equal(prepareMock.mock.callCount(), 0);
-  const dest = path.join(Paths.tempDir(), 'fufumidi-update', VERSION, FULL_ZIP);
-  assert.equal(fs.existsSync(dest), false, 'forged archive is deleted');
+test('a version that was rolled back is not offered again, but a newer version can launch', async (t) => {
+  const f = fixture(t);
+  f.writeResult({ phase: 'rolledBack', version: VERSION });
+  const blocked = await f.launch('stable', VERSION);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, 'ROLLED_BACK_VERSION');
+  assert.equal(f.spawns.length, 0);
+  assertLockReleased();
+  const newer = await f.launch('stable', '7.0.2');
+  assert.equal(newer.ok, true, JSON.stringify(newer));
+  assert.equal(f.spawns.length, 1);
+});
+
+test('bad-versions.json also blocks re-offering a version that failed confirmation', async (t) => {
+  const f = fixture(t);
+  f.writeBadVersions(['7.0.0', VERSION]);
+  const result = await f.launch('stable', VERSION);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'ROLLED_BACK_VERSION');
+  assert.equal(f.spawns.length, 0);
   assertLockReleased();
 });
 
-test('L24 delta failure plus full-download failure surfaces UPDATE_FAILED after fallback', async (t) => {
-  downloads = []; downloadMode = 'throw';
-  verifyImpl = async () => ({ ok: true, version: VERSION });
-  const assets = [asset(DELTA_ZIP), asset(DELTA_MANIFEST), asset(FULL_ZIP), asset(FULL_MANIFEST)];
-  const manifests = {
-    [DELTA_MANIFEST]: fullManifest(DELTA_ZIP, Buffer.from('delta archive bytes')),
-    [FULL_MANIFEST]: fullManifest(FULL_ZIP, Buffer.from('full archive bytes')),
-  };
-  const prepareMock = t.mock.method(Transaction, 'prepare', () => { throw new Error('must not prepare'); });
-  const handlers = handlersFor(netFor(manifests, assets));
-  const { event, progress } = eventAndProgress();
-  const result = await handlers['update:launchUpdater'](event, 'stable', VERSION);
-  assert.equal(result.ok, false, JSON.stringify(result));
-  assert.equal(result.code, 'UPDATE_FAILED');
-  assert.equal(result.phase, 'downloading');
-  assert.match(result.error, /simulated download failure/);
-  assert.equal(downloads.length, 2, 'downloader is attempted for delta and fallback full package');
-  assert.deepEqual(downloads.map((d) => d.fromDelta), [true, false]);
-  assert.equal(prepareMock.mock.callCount(), 0);
-  const phases = progress.filter(([channel]) => channel === 'update:protectionProgress').map(([, payload]) => payload.phase)
-    .filter((phase, i, all) => i === 0 || phase !== all[i - 1]);
-  assert.deepEqual(phases, ['downloading', 'fallback', 'downloading']);
+test('spawn throw or spawn error surfaces UPDATE_FAILED and releases the lock', async (t) => {
+  const thrower = fixture(t);
+  thrower.spawnMode.value = 'throw';
+  const thrown = await thrower.launch('stable', VERSION);
+  assert.equal(thrown.ok, false);
+  assert.equal(thrown.code, 'UPDATE_FAILED');
+  assert.match(thrown.error, /spawn exploded/);
+  assert.equal(thrower.quits.length, 0);
   assertLockReleased();
+
+  const erroring = fixture(t);
+  erroring.spawnMode.value = 'error';
+  const errored = await erroring.launch('stable', VERSION);
+  assert.equal(errored.ok, false);
+  assert.equal(errored.code, 'UPDATE_FAILED');
+  assert.equal(errored.error, 'Failed to launch Kachina updater');
+  assert.equal(erroring.quits.length, 0);
+  assertLockReleased();
+});
+
+test('a second launch while one is in flight reports BUSY', async (t) => {
+  const f = fixture(t);
+  const first = await f.launch('stable', VERSION);
+  assert.equal(first.ok, true);
+  const second = await f.launch('stable', VERSION);
+  assert.equal(second.ok, false);
+  assert.equal(second.code, 'BUSY');
+  await new Promise((r) => setTimeout(r, 650));
 });

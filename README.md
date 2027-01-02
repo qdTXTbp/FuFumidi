@@ -339,7 +339,7 @@ FuFumidi/
 
 Select a Windows installer from [GitHub](https://github.com/qdTXTbp/FuFumidi/releases/latest) or [CNB](https://cnb.cool/FuFuCloud-mirror/FuFuMIDI/-/releases). Check that the release version matches before switching mirrors.
 
-The updater checks the installed version and runtime before selecting a differential or full update. Differential updates rely on matching files from the previous installation. If signature or integrity checks fail, discard the package and use the full installer from the release page. Save projects and back up important files before upgrading. Leave update archives to the updater.
+The bundled Kachina updater handles in-app updates: it chooses a differential or full package, verifies the signed update metadata, backs up program files and the library, then restarts into the new version and waits for a startup confirmation. If the new version fails to start or confirm, the previous version and library are restored and relaunched automatically. If the updater is unavailable or a fallback is needed, use the full installer from the release page. Save projects and back up important files before upgrading.
 
 On first launch the app runs an integrity check and prompts you to repair if anything is missing.
 

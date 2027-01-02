@@ -283,7 +283,8 @@ taskkill /IM FuFumidi.exe /F
 ### I. 增量更新（L4，需先装旧版）
 - [ ] 虚拟机里装上一个已发布旧版（如 4.1.0），确认可运行
 - [ ] `设置 → 更新 → 检查更新` 能发现新版本
-- [ ] 更新器下载差分包、替换文件、守护进程自动重启到新版本
+- [ ] 更新器（`FuFumidi.update.exe`）完成下载/差分重建、metadata 验签与替换，自动重启新版本并等其写 `ready` 后落 `result.json` `complete`
+- [ ] 新版本启动失败时自动回滚程序文件与曲库（`--backup-file`）、记录 `bad-versions.json` 并重启旧版
 - [ ] **更新后 `FuFumidiData` 完好无损**（曲库数、模型、声库、音色库数量与更新前一致）
 
 ### J. 卸载

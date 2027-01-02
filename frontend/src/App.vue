@@ -35,7 +35,7 @@ import { useVizBgStore } from './stores/vizbg';
 import { updateBlocker, useUpdateGuard } from './core/updateGuard';
 import CloseWindowPrompt from './components/CloseWindowPrompt.vue';
 import { showPluginNotice } from './core/plugin_ui.js';
-import { updatePrompt, updateFailure, installerDownloadUrl, createInstallerFallbackController, transferDetails } from './core/updatePrompt.js';
+import { updatePrompt, updateFailure, createInstallerFallbackController, transferDetails } from './core/updatePrompt.js';
 import { setLang, t, browserLang } from './core/i18n.js';
 import { applyDisplayPrefs as applyDisplayPrefsShared, loadDisplayPrefs } from './core/display.js';
 import { applyMaterial, wallpaperBlurFor, wallpaperFilter } from './core/material.js';
@@ -480,44 +480,23 @@ async function startupUpdateCheck() {
   app.confirmDialog({ title: t('发现新版本'), msg, okText: r.plan?.kind === 'installer' ? t('完整安装包') : t('立即更新'), cancelText: t('暂不更新') })
     .then(ok => {
       if (!ok) return;
-      if (!bridge || !bridge.update || typeof bridge.update.launchUpdater !== 'function') {
+      if (!bridge || !bridge.update || typeof bridge.update.launchKachina !== 'function') {
         app.toast(t('当前环境不支持增量更新器'), 'warn');
         return;
       }
-      if (r.plan?.kind === 'installer') {
-        void bridge.update.openExternal(installerDownloadUrl(r.channel, r.webSource || r.source));
-        return;
-      }
-      const code = updateBlocker();
-      if (code) { app.toast(updateFailure({ code }), 'warn'); return; }
-      app.toast(t('正在下载应用更新…'));
       // 更新器要按「这个 latest 实际来自哪个通道」去下载：测试通道下若当时没有测试版，
       // latest 其实是正式版，必须用正式锚点，否则会下载错包。
       // ★ 但正式通道用户永远传 stable —— 不信任响应里的 channel 字段（可能已被污染）。
       const launchChannel = userChannel === 'stable' ? 'stable' : (r.channel || userChannel);
-      let lastStep = -1;
-      const stopStatus = bridge.update.onProtectionProgress?.(p => {
-        if (p.phase !== 'downloading' || !p.bytes || !p.total) return;
-        const pct = Math.min(100, Math.floor(p.bytes * 100 / p.total));
-        const step = Math.floor(pct / 25);
-        if (step === lastStep) return;
-        lastStep = step;
-        app.toast(t('正在下载更新包 ') + pct + '%' + transferDetails(p));
-      });
-      bridge.update.launchUpdater(launchChannel, latest).then(rr => {
-        if (rr?.code === 'MANUAL_INSTALL') {
-          void bridge.update.openExternal(installerDownloadUrl(launchChannel, r.webSource || r.source));
-          return;
-        }
-        if (!rr || !rr.ok) {
-          app.toast(updateFailure(rr), 'error');
-          // Final automatic-update failure: keep the toast, then offer the same
-          // official full-installer page as Settings. openExternal is only
-          // called if the user explicitly accepts; the URL is derived from the
-          // launch channel, never from the updater's error text.
-          if (rr?.code === 'UPDATE_FAILED') void installerFallback.offer(rr, launchChannel, latest, r.webSource || r.source);
-        }
-      }).catch(error => app.toast(updateFailure({ error: error.message }), 'error')).finally(() => stopStatus?.());
+      const code = updateBlocker();
+      if (code) { app.toast(updateFailure({ code }), 'warn'); return; }
+      app.toast(t('正在启动更新器…'));
+      bridge.update.launchKachina(launchChannel, latest).then(cr => {
+        if (cr?.ok) { app.toast(t('更新器已启动，应用即将退出…'), 'info'); return; }
+        app.toast(updateFailure(cr), 'error');
+        const failure = { ok: false, code: 'UPDATE_FAILED', error: updateFailure(cr) };
+        void installerFallback.offer(failure, launchChannel, latest, r.webSource || r.source);
+      }).catch(error => app.toast(updateFailure({ error: error.message }), 'error'));
     });
 }
 

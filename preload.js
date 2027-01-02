@@ -457,7 +457,7 @@ contextBridge.exposeInMainWorld('fuBridge', {
   update: {
     list: () => ipcRenderer.invoke('update:list'),
     openExternal: (url) => ipcRenderer.invoke('update:openExternal', url),
-    launchUpdater: (channel, version) => ipcRenderer.invoke('update:launchUpdater', channel, version),
+    launchKachina: (channel, version) => ipcRenderer.invoke('update:launchKachina', channel, version),
     onRestartCheck: (check) => {
       const listener = (_event, id) => {
         let reason = 'CHECK_FAILED';

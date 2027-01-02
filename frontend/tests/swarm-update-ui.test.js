@@ -17,17 +17,18 @@ import { useUpdateGuard, updateBlocker, protectWrite } from '../src/core/updateG
 test('L33 update prompt shows target/current, channel, method, sizes, free space, data root and restart hint', () => {
   const release = {
     current: '7.0.0', latest: '7.0.1', channel: 'stable',
-    plan: { kind: 'delta', bytes: 101.5 * 1048576, fallbackBytes: 171.2 * 1048576 },
+    plan: { kind: 'kachina', bytes: 101.5 * 1048576 },
   };
   const text = updatePrompt(release, { dataRoot: 'D:/Library', downloadFree: 3 * 1073741824 });
   for (const item of [
-    '7.0.1', '7.0.0', '正式版', '优先使用差分包', '101.5 MiB',
-    '差分失败时额外下载完整程序包', '171.2 MiB', '3072.0 MiB', 'D:/Library', '重启',
+    '7.0.1', '7.0.0', '正式版', '完整程序包', '101.5 MiB',
+    '3072.0 MiB', 'D:/Library', '重启',
   ]) assert.ok(text.includes(item), item);
+  assert.ok(!text.includes('差分'));
 
   const betaFull = updatePrompt({
     current: '7.0.0-rc.1', latest: '7.0.1-rc.2', channel: 'beta',
-    plan: { kind: 'full', bytes: 150 * 1048576 },
+    plan: { kind: 'kachina', bytes: 150 * 1048576 },
   }, {});
   assert.ok(betaFull.includes('测试版'));
   assert.ok(betaFull.includes('完整程序包'));
@@ -35,15 +36,8 @@ test('L33 update prompt shows target/current, channel, method, sizes, free space
   assert.ok(betaFull.includes('重启'));
   assert.ok(!betaFull.includes('差分'));
 
-  const deltaNoFallback = updatePrompt({
-    current: '1.0.0', latest: '1.0.1', channel: 'stable', plan: { kind: 'delta' },
-  }, {});
-  assert.ok(deltaNoFallback.includes('未提供完整程序包'));
-  assert.ok(!deltaNoFallback.includes('MiB'));
-
   const manual = updatePrompt({ current: '1.0.0', latest: '1.0.1', channel: 'stable', plan: { kind: 'installer' } }, { dataRoot: 'D:/Library' });
   assert.ok(manual.includes('完整安装包'));
-  assert.ok(manual.includes('发布页'));
   assert.ok(!manual.includes('重启'));
   assert.ok(!manual.includes('MiB'));
 });
@@ -208,8 +202,13 @@ test('L24 browser-open failure is reported without re-prompting, and SFC wiring 
   const settings = fs.readFileSync(new URL('../src/components/SettingsPanel.vue', import.meta.url), 'utf8');
   assert.match(app, /const installerFallback = createInstallerFallbackController\(/);
   assert.match(app, /while \(state\.dialog\) await new Promise\(resolve => setTimeout\(resolve, 300\)\)/);
-  assert.match(app, /if \(rr\?\.code === 'UPDATE_FAILED'\) void installerFallback\.offer\(rr, launchChannel, latest, r\.webSource \|\| r\.source\)/);
-  assert.match(app, /app\.toast\(updateFailure\(rr\), 'error'\)/);
+  // 应用内更新全部走随包 Kachina 更新器；失败时才引导到发布页下载完整安装包。
+  assert.match(app, /launchKachina\(launchChannel, latest\)/);
+  assert.match(app, /installerFallback\.offer\(failure, launchChannel, latest/);
+  assert.doesNotMatch(app, /launchUpdater\(/);
+  assert.match(app, /const code = updateBlocker\(\);/);
+  assert.match(settings, /launchKachina\(launchChannel, latest\)/);
+  assert.doesNotMatch(settings, /launchUpdater\(/);
   assert.match(settings, /openInstallerDownload\(\)[\s\S]{0,160}installerDownloadUrl\(channel, updateInfo\.value\?\.webSource \|\| downloadSource\.value\)/);
   assert.match(settings, /t\('打开完整安装包下载页'\)/);
 });

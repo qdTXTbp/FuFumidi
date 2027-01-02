@@ -28,16 +28,15 @@ function size(bytes) {
 export function updatePrompt(release, protection) {
   const plan = release.plan;
   const manual = plan?.kind === 'installer';
-  const method = manual ? t('完整安装包') : plan?.kind === 'delta' ? t('优先使用差分包') : t('完整程序包');
+  // 应用内更新统一交给随包 Kachina 更新器（plan.kind === 'kachina'），
+  // 只有缺少更新器（便携包等）时才退回完整安装包下载页。
+  const method = manual ? t('完整安装包') : t('完整程序包');
   return [
     t('发现新版本 ') + release.latest + t('，当前 ') + release.current,
     (release.channel === 'beta' ? t('测试版') : t('正式版')) + ' · ' + method + size(plan?.bytes),
-    plan?.kind === 'delta' && (plan.fallbackBytes === undefined
-      ? t('未提供完整程序包，差分失败后请使用安装包。')
-      : t('差分失败时额外下载完整程序包') + size(plan.fallbackBytes)),
     !manual && protection?.downloadFree > 0 && t('下载目录可用空间') + size(protection.downloadFree),
     protection?.dataRoot && t('数据目录') + ' · ' + protection.dataRoot,
-    manual ? t('是否打开发布页下载完整安装包？') : t('安装会重启应用，请先保存工程。是否继续？'),
+    manual ? t('请使用完整安装包覆盖安装') : t('安装会重启应用，请先保存工程。是否继续？'),
   ].filter(Boolean).join('\n');
 }
 

@@ -1958,7 +1958,7 @@ export interface FuBridge {
   // updates
   updateCheck(channel?: string): Promise<{
     ok: boolean; error?: string; latest?: string; current?: string; channel?: 'stable' | 'beta';
-    plan?: { kind: 'delta' | 'full' | 'installer'; bytes: number; fallbackBytes?: number }; notes?: string;
+    plan?: { kind: 'kachina' | 'installer'; bytes: number }; notes?: string;
     tag?: string; url?: string | null; name?: string | null; mirror?: string | null; source?: string; webSource?: 'cnb' | 'github';
   }>;
   getVersion(): Promise<string>;
@@ -2005,7 +2005,7 @@ export interface FuBridge {
   update: {
     list(): Promise<UpdateRelease[]>;
     openExternal(url: string): Promise<GeneralResult>;
-    launchUpdater(channel: 'stable' | 'beta' | '', version?: string): Promise<GeneralResult & { code?: string; phase?: string; required?: number }>;
+    launchKachina(channel: 'stable' | 'beta' | '', version?: string): Promise<GeneralResult & { launching?: boolean; source?: string; stateDir?: string }>;
     onRestartCheck(check: () => string | null): () => void;
     protectionStatus(): Promise<{ downloadFree?: number; hasTasks: boolean; dataRoot: string; result: { phase: string; detail: string; version: string } | null }>;
     onProtectionProgress(cb: (state: UpdateTransfer & { bytes: number; total: number }) => void): () => void;

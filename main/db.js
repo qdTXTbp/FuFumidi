@@ -26,7 +26,7 @@ function createDbService({ app, path: p, fs: f }) {
   let writeQ = Promise.resolve();
   let persistTimer = null;
   let dirty = false;
-  let holdPersistence = Boolean(process.env.FUFUMIDI_UPDATE_TOKEN);
+  let holdPersistence = Boolean(process.env.FUFUMIDI_UPDATE_TOKEN || process.env.FUFUMIDI_KACHINA_TOKEN);
   let exitReceipt = null;
   function enqueueWrite(fn) {
     writeQ = writeQ.then(fn).catch(() => {});

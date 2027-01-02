@@ -137,60 +137,62 @@ test('L31 read-only write failure propagates out of ensurePersisted without crea
 function updateHarness({ db, appVersion = '6.7.16' } = {}) {
   const handlers = {};
   const settings = { update_channel: 'stable' };
-  const net = {
-    fetch: async (url) => {
-      const s = String(url);
-      if (s.includes('latest.yml')) return { ok: true, text: async () => 'version: 7.0.1\nfiles:\n' };
-      if (s.includes('releases/latest')) return { ok: true, json: async () => ({ tag_name: 'v7.0.1', prerelease: false, assets: [], body: '' }) };
-      return { ok: false, status: 404 };
-    },
-  };
+  const installRoot = path.join(e2eRoot, 'install');
+  fs.mkdirSync(installRoot, { recursive: true });
+  fs.writeFileSync(path.join(installRoot, 'FuFumidi.update.exe'), 'stub');
+  const userData = path.join(e2eRoot, 'userdata');
+  fs.mkdirSync(userData, { recursive: true });
+  process.env.FUFUMIDI_INSTALL_ROOT = installRoot;
   registerUpdateIpc({
     ipcMain: { handle: (name, fn) => { handlers[name] = fn; }, on() {}, removeListener() {} },
     shell: {},
     BrowserWindow: { fromWebContents: () => null },
-    app: { isPackaged: true, getVersion: () => appVersion, quit() {} },
-    path, fs, net,
+    app: {
+      isPackaged: true, getVersion: () => appVersion, quit() {},
+      getPath: () => userData,
+    },
+    path, fs,
+    net: { fetch: async () => ({ ok: false, status: 404 }) },
     readSettings: () => settings,
     writeSettings: (next) => Object.assign(settings, next),
     getDb: () => db,
   });
-  return { handlers, settings };
+  return { handlers, settings, installRoot, userData };
 }
 
 async function launchExpectingSafeAbort(t, db) {
   const { handlers } = updateHarness({ db });
-  const events = [];
-  const event = { sender: { isDestroyed: () => false, send: (...args) => events.push(args) } };
-  const result = await handlers['update:launchUpdater'](event, 'stable', '7.0.1');
+  const cp = require('node:child_process');
+  const originalSpawn = cp.spawn;
+  const spawns = [];
+  cp.spawn = (...args) => { spawns.push(args); throw new Error('spawn must not be called'); };
+  t.after(() => { cp.spawn = originalSpawn; });
+  const result = await handlers['update:launchKachina'](null, 'stable', '7.0.1');
   assert.equal(result.ok, false);
   assert.equal(result.code, 'UPDATE_FAILED');
-  assert.equal(result.phase, 'checking');
+  assert.deepEqual(spawns, [], 'update must abort before launching the Kachina updater');
   // The updater ownership lock must be released on every abort path.
   const release = Transaction.acquire();
   assert.equal(typeof release, 'function', 'update lock must be released after the aborted launch');
   release();
-  assert.deepEqual(events, [], 'no update staging/handoff events are emitted after a DB abort');
   return result;
 }
 
-test('L31 launchUpdater aborts safely when ensurePersisted reports the library cannot be written', async (t) => {
+test('L31 launch aborts safely when ensurePersisted reports the library cannot be written', async (t) => {
   const calls = [];
   const db = {
     status: async () => ({ ok: true, mode: 'sqlite', dbPath: path.join(e2eRoot, 'lib.sqlite'), jsonPath: path.join(e2eRoot, 'lib.json') }),
     ensurePersisted: () => { calls.push('ensurePersisted'); return false; },
-    expectUpdateExit: () => { calls.push('expectUpdateExit'); },
   };
   const result = await launchExpectingSafeAbort(t, db);
   assert.match(result.error, /无法写入磁盘/);
-  assert.deepEqual(calls, ['ensurePersisted'], 'update must stop before arming the exit digest');
+  assert.deepEqual(calls, ['ensurePersisted'], 'update must stop before launching the updater');
 });
 
-test('L31 launchUpdater returns UPDATE_FAILED when ensurePersisted throws on a read-only disk', async (t) => {
+test('L31 launch returns UPDATE_FAILED when ensurePersisted throws on a read-only disk', async (t) => {
   const db = {
     status: async () => ({ ok: true, mode: 'sqlite', dbPath: path.join(e2eRoot, 'lib.sqlite'), jsonPath: path.join(e2eRoot, 'lib.json') }),
     ensurePersisted: () => { const error = new Error('EROFS: read-only file system'); error.code = 'EROFS'; throw error; },
-    expectUpdateExit: () => { throw new Error('must not arm exit digest'); },
   };
   const result = await launchExpectingSafeAbort(t, db);
   assert.match(result.error, /EROFS: read-only file system/);

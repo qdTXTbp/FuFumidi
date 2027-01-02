@@ -109,26 +109,30 @@ test('L23 update:check reports latest == current for an already up-to-date insta
   assert.equal(result.channel, 'stable');
 });
 
-test('L24/L33 update:check reports delta plan with independent full fallback size', async () => {
-  const assets = [
-    { name: 'FuFumidi.Update.from-6.7.16.zip', browser_download_url: 'https://github.com/x/a', size: 129451413 },
-    { name: 'update-transaction-from-6.7.16.json', browser_download_url: 'https://github.com/x/b', size: 300 },
-    { name: 'FuFumidi.Update.zip', browser_download_url: 'https://github.com/x/c', size: 169650801 },
-    { name: 'update-transaction-manifest.json', browser_download_url: 'https://github.com/x/d', size: 300 },
-  ];
-  const rel = { tag_name: 'v7.0.1', prerelease: false, assets, body: 'notes' };
-  const net = { fetch: async (url) => {
-    const s = String(url);
-    if (s.includes('latest.yml')) return { ok: true, text: async () => 'version: 7.0.1\nfiles:\n' };
-    if (s.includes('releases/latest')) return { ok: true, json: async () => rel };
-    return { ok: false, status: 404 };
-  } };
-  const h = harness({ settings: { update_channel: 'stable' }, net, appVersion: '6.7.16' });
-  const result = await h.handlers['update:check'](null, 'stable');
-  assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(result.latest, '7.0.1');
-  assert.equal(result.current, '6.7.16');
-  assert.deepEqual(result.plan, { kind: 'delta', bytes: 129451413, fallbackBytes: 169650801 });
+test('L24/L33 update:check reports Kachina plan with updater installer size when updater is present', async () => {
+  const installRoot = path.join(e2eRoot, 'install-with-updater');
+  fs.mkdirSync(installRoot, { recursive: true });
+  fs.writeFileSync(path.join(installRoot, 'FuFumidi.update.exe'), 'stub');
+  process.env.FUFUMIDI_INSTALL_ROOT = installRoot;
+  try {
+    const assets = [
+      { name: 'FuFumidi.Install.exe', browser_download_url: 'https://github.com/x/install', size: 178471934 },
+      { name: 'FuFumidi.Update.from-6.7.16.zip', browser_download_url: 'https://github.com/x/a', size: 129451413 },
+    ];
+    const rel = { tag_name: 'v7.0.1', prerelease: false, assets, body: 'notes' };
+    const net = { fetch: async (url) => {
+      const s = String(url);
+      if (s.includes('latest.yml')) return { ok: true, text: async () => 'version: 7.0.1\nfiles://n' };
+      if (s.includes('releases/latest')) return { ok: true, json: async () => rel };
+      return { ok: false, status: 404 };
+    } };
+    const h = harness({ settings: { update_channel: 'stable' }, net, appVersion: '6.7.16' });
+    const result = await h.handlers['update:check'](null, 'stable');
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.latest, '7.0.1');
+    assert.equal(result.current, '6.7.16');
+    assert.deepEqual(result.plan, { kind: 'kachina', bytes: 178471934 });
+  } finally { delete process.env.FUFUMIDI_INSTALL_ROOT; }
 });
 
 test('L24 missing transaction packages fall back to the installer plan from update:check', async () => {

@@ -33,7 +33,7 @@ if (!(Test-Path $winUnpacked)) { throw "win-unpacked not found: $winUnpacked (ru
 $staging = Join-Path $root "release\update\staging-$Version"
 $metaOut = Join-Path $root "release\update\hashed-$Version"
 $outDir  = Join-Path $root 'release\update'
-$leftImg = Join-Path $root 'Build\updater-left.webp'   # 更新器左侧品牌图
+$themeUi = Join-Path $root 'Build\kachina-ui.html'   # 安装器/更新器界面（kachina-installer 源码构建：应用同款字体 + 透明底 logo）
 
 # Retain any earlier failed run for diagnosis. Never merge with or remove
 # its staging tree. Only this invocation's verified directories may be cleaned.
@@ -59,9 +59,17 @@ if ($LASTEXITCODE -ne 0) { throw 'Offline update staging failed' }
 
 Write-Host "[2/4] Generating updater FuFumidi.update.exe ..."
 $packArgs = @('pack', '-c', $config, '-o', (Join-Path $staging 'FuFumidi.update.exe'), '--icon', (Join-Path $root 'build\icon.ico'))
-if (Test-Path $leftImg) { $packArgs += '-t'; $packArgs += $leftImg }
+if (Test-Path $themeUi) { $packArgs += '-t'; $packArgs += $themeUi }
 & $builder @packArgs
 if ($LASTEXITCODE -ne 0) { throw "pack updater failed" }
+
+# 随包更新器副本（gzip）：主程序启动/更新前解压它并同步到安装根的 FuFumidi.update.exe。
+# 必须在 gen 之前放进 staging，才会作为普通 hashed 文件进入每次更新；它是旧事务更新
+# （≤7.9.1 升级路径不替换根部更新器）之后新版本自愈更新器的唯一来源。
+$blobRel = 'resources\app.asar.unpacked\updater\FuFumidi.update.exe.gz'
+$blobStage = Join-Path $staging $blobRel
+& node (Join-Path $PSScriptRoot 'updater-blob.cjs') pack (Join-Path $staging 'FuFumidi.update.exe') $blobStage
+if ($LASTEXITCODE -ne 0) { throw 'pack updater blob failed' }
 
 Copy-Item (Join-Path $staging 'FuFumidi.update.exe') (Join-Path $winUnpacked 'FuFumidi.update.exe') -Force
 # electron-builder 的 extraFiles 从 release/update/FuFumidi.update.exe 取更新器装进 NSIS 包，
@@ -70,16 +78,50 @@ Copy-Item (Join-Path $staging 'FuFumidi.update.exe') (Join-Path $winUnpacked 'Fu
 Copy-Item (Join-Path $staging 'FuFumidi.update.exe') (Join-Path $outDir 'FuFumidi.update.exe') -Force
 
 Write-Host "[3/4] gen: scanning files, generating metadata + hashes + diff patches ..."
+# 差分基线：显式 -OldDirs（逗号分隔）优先；否则沿用发版脚本传入的 FUFUMIDI_UPDATE_BASES
+# （格式 "7.9.0=D://baselines//7.9.0//win-unpacked"，分号分隔多个），使 kachina 的
+# HDiff 文件级补丁与事务更新差分使用同一套基线。
+$oldDirsInput = $OldDirs
+if (-not $oldDirsInput -and $env:FUFUMIDI_UPDATE_BASES) {
+  $oldDirsInput = (@($env:FUFUMIDI_UPDATE_BASES.Split(';') | ForEach-Object {
+    $p = $_.Trim()
+    if ($p) { $i = $p.IndexOf('='); if ($i -ge 0) { $p.Substring($i + 1) } }
+  }) -join ',')
+}
 $diffArgs = @()
-if ($OldDirs) {
-  foreach ($d in ($OldDirs -split ',')) {
+$oldStageDirs = @()
+if ($oldDirsInput) {
+  foreach ($d in ($oldDirsInput -split ',')) {
     $d = $d.Trim()
-    if ($d -and (Test-Path $d)) { $diffArgs += "--diff-vers"; $diffArgs += $d }
+    if (-not $d -or -not (Test-Path -LiteralPath $d)) { continue }
+    # 基线通常是完整的 win-unpacked（含 python/models/wallpapers）；而 staging 排除了这些目录。
+    # 直接把它传给 gen -d 会把它们当成「新版已删除文件」写进 deletes，更新时误删运行时/模型。
+    # 先做一份与 staging 同构的过滤副本，只让 gen 看到真正参与更新的程序文件。
+    $oldStage = Join-Path $outDir ("old-stage-$Version-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $oldStage -ErrorAction Stop | Out-Null
+    robocopy $d $oldStage /E /NFL /NDL /NJH /NJS /NP `
+      /XD (Join-Path $d 'resources\python') `
+          (Join-Path $d 'resources\models') `
+          (Join-Path $d 'resources\wallpapers') `
+          (Join-Path $d 'resources\wallpaper-thumbs') | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy old baseline failed, code $LASTEXITCODE" }
+    $oldStageDirs += $oldStage
+    $diffArgs += "--diff-vers"
+    $diffArgs += $oldStage
   }
+}
+# 元数据 Ed25519 签名：发版环境（FUFUMIDI_UPDATE_KEY）必须签名，Kachina 客户端按
+# verifyUpdateSignature 强制验签；本地无密钥的 UI 调试构建可不带（但不可用于发布）。
+$signArgs = @()
+if ($env:FUFUMIDI_UPDATE_KEY -and (Test-Path -LiteralPath $env:FUFUMIDI_UPDATE_KEY)) {
+  $signArgs += '--sign-key'
+  $signArgs += $env:FUFUMIDI_UPDATE_KEY
+} else {
+  Write-Warning 'FUFUMIDI_UPDATE_KEY not set: metadata will be UNSIGNED (not for release)'
 }
 & $builder gen -j 4 -i $staging -m (Join-Path $outDir "metadata-$Version.json") `
   -o $metaOut -r qdTXTbp/FuFumidi -t $Version `
-  @diffArgs `
+  @diffArgs @signArgs `
   -u (Join-Path $staging 'FuFumidi.update.exe') -p 'FuFumidi.update.exe'
 if ($LASTEXITCODE -ne 0) { throw "gen failed" }
 # ★ gen 会把应用配置（appName / programFilesPath / INICONFIG 等）**嵌进** $staging\FuFumidi.update.exe。
@@ -89,16 +131,20 @@ if ($LASTEXITCODE -ne 0) { throw "gen failed" }
 #   注意：这一步之后必须**重新跑一次 electron-builder --win nsis**，否则 NSIS 安装包里内嵌的仍是旧更新器。
 Copy-Item (Join-Path $staging 'FuFumidi.update.exe') (Join-Path $outDir 'FuFumidi.update.exe') -Force
 Copy-Item (Join-Path $staging 'FuFumidi.update.exe') (Join-Path $winUnpacked 'FuFumidi.update.exe') -Force
+# 随包更新器副本同步进 win-unpacked（NSIS 与旧事务更新包都从这里取文件）
+$blobOut = Join-Path $winUnpacked $blobRel
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $blobOut) | Out-Null
+Copy-Item $blobStage $blobOut -Force
 
 Write-Host "[4/4] pack: generating offline package FuFumidi.Install.$Version.exe ..."
 $offArgs = @('pack', '-c', $config, '-m', (Join-Path $outDir "metadata-$Version.json"), '-d', $metaOut, '-o', (Join-Path $outDir "FuFumidi.Install.$Version.exe"), '--icon', (Join-Path $root 'build\icon.ico'))
-if (Test-Path $leftImg) { $offArgs += '-t'; $offArgs += $leftImg }
+if (Test-Path $themeUi) { $offArgs += '-t'; $offArgs += $themeUi }
 & $builder @offArgs
 if ($LASTEXITCODE -ne 0) { throw "pack offline failed" }
 
 if (-not $KeepStaging) {
   $outputRoot = [System.IO.Path]::GetFullPath($outDir)
-  foreach ($tempDir in @($staging, $metaOut)) {
+  foreach ($tempDir in (@($staging, $metaOut) + $oldStageDirs)) {
     $target = Get-Item -LiteralPath $tempDir -Force -ErrorAction Stop
     if (!$target.PSIsContainer -or $target.Parent.FullName -ne $outputRoot -or
         ($target.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or

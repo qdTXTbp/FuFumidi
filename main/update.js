@@ -6,6 +6,7 @@ const Paths = require('./paths');
 const DS = require('./download-source');
 const createFastDownload = require('./fast-download');
 const UpdateTransaction = require('./update-transaction');
+const KachinaUpdate = require('./kachina-update');
 const ST = require('./update-speedtest');
 const UC = require('./update-channel');
 const { fetchManifest, verifyManifest, firstMetadata } = require('./update_sign');
@@ -257,106 +258,6 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
     return { release: best.release, channel: channelHit, cnb, via: best.via };
   }
 
-  function matchesPackage(manifest, file, target) {
-    return manifest && manifest.file === file && manifest.version === target &&
-      Number.isSafeInteger(manifest.size) && manifest.size > 0 && manifest.size <= 1400 * 1024 * 1024;
-  }
-
-  async function packageManifest(urls, file, target, includeUrl = false) {
-    return fetchManifest(urls, net, m => matchesPackage(m, file, target) &&
-      m.sig && /^[a-f0-9]{64}$/.test(m.sha256), includeUrl);
-  }
-
-  // latest.yml lists the installer, not signed transaction bundles. Probe only
-  // the two canonical manifest names for this base and target. Never derive a
-  // download URL from a manifest field or mix stable and beta anchors.
-  async function transactionPackages({ release, channel, cnb }, current) {
-    const known = UpdateTransaction.packagesFor(release.assets, current);
-    const target = String(release.tag_name || '').replace(/^v/i, '');
-    if (require('semver').valid(target) !== target || cmpSemver(target, current) <= 0) return known;
-    const tagUrl = name => DS.cnbTagUrl('v' + target, name);
-    const anchorUrl = name => channel === 'beta' ? DS.cnbTagUrl('beta', name) : DS.cnbLatestUrl(name);
-    const urls = asset => {
-      const gh = DS.githubMirrorCandidates(asset.browser_download_url);
-      // A slow/stale CNB latest pointer must never substitute another version.
-      // A tagged URL is still safe to try for a known, signed release.
-      const cn = cnb ? [tagUrl(asset.name), anchorUrl(asset.name)] : [tagUrl(asset.name)];
-      return orderUpdateUrls(channel, [...cn, ...gh]);
-    };
-    if (!cnb) return known.map(pkg => ({ ...pkg, manifestUrls: urls(pkg.signed), downloadUrls: urls(pkg.asset) }));
-    const names = [
-      'FuFumidi.Update.from-' + current + '.zip', 'update-transaction-from-' + current + '.json',
-      UpdateTransaction.FILE, UpdateTransaction.MANIFEST,
-    ];
-    const candidates = UpdateTransaction.packagesFor(names.map(name => ({ name, browser_download_url: tagUrl(name) })), current);
-    const packages = await Promise.all(candidates.map(async pkg => {
-      const listed = known.find(item => item.file === pkg.file);
-      if (listed) {
-        // GitHub metadata may work even when its asset hosts are blocked.
-        return { ...listed, manifestUrls: urls(listed.signed), downloadUrls: urls(listed.asset) };
-      }
-      const sources = [tagUrl, anchorUrl];
-      const hit = await packageManifest(sources.map(fn => fn(pkg.manifest)), pkg.file, target, true);
-      if (!hit) return null;
-      const { manifest } = hit;
-      const link = sources.find(fn => fn(pkg.manifest) === hit.url);
-      return { ...pkg, asset: { ...pkg.asset, size: manifest.size }, manifestData: manifest,
-        downloadUrls: [link(pkg.file), ...DS.githubMirrorCandidates(GH_WEB + 'releases/download/v' + target + '/' + pkg.file)] };
-    }));
-    return packages.filter(Boolean);
-  }
-
-  function regularArchive(file) {
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    return stat?.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 ? stat : null;
-  }
-
-  async function verifyArchive(dest, manifest) {
-    const before = regularArchive(dest);
-    if (before?.size !== manifest.size) return { ok: false, error: '更新包不是独立的完整文件' };
-    const result = await verifyManifest({ filePath: dest, manifest });
-    if (!result.ok) return result;
-    const after = regularArchive(dest);
-    if (!after || ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs'].some(k => before[k] !== after[k])) {
-      return { ok: false, error: '更新包在校验期间被替换' };
-    }
-    return result;
-  }
-
-  // Try cached delta and full archives before spending any download space. A
-  // verified delta rejected by prepare() must never be downloaded again here.
-  async function* transactionArchives(packages, target, validating) {
-    if (!packages.length) return;
-    const temp = Paths.tempDir();
-    const cache = path.join(temp, 'fufumidi-update');
-    const dir = path.join(cache, target);
-    for (const folder of [temp, cache, dir]) {
-      fs.mkdirSync(folder, { recursive: true });
-      if (!fs.lstatSync(folder).isDirectory()) throw new Error('更新缓存目录无效');
-    }
-    const resolveManifest = pkg => pkg.manifestData || packageManifest(
-      pkg.manifestUrls || DS.githubMirrorCandidates(pkg.signed.browser_download_url), pkg.file, target);
-    const downloads = [];
-    for (const pkg of packages) {
-      const dest = path.join(dir, pkg.file);
-      const stat = regularArchive(dest);
-      const manifest = stat ? await resolveManifest(pkg) : undefined;
-      if (manifest && manifest.size === stat.size) {
-        validating();
-        const verified = await verifyArchive(dest, manifest);
-        if (verified.ok) {
-          yield { pkg, dest, manifest, cached: true };
-          continue;
-        }
-      }
-      downloads.push({ pkg, dest, manifest });
-    }
-    for (const entry of downloads) {
-      if (entry.manifest === undefined) entry.manifest = await resolveManifest(entry.pkg);
-      yield entry;
-    }
-  }
-
   function assetForPlatform(release) {
     const p = process.platform, arch = process.arch;
     const assets = release.assets || [];
@@ -586,12 +487,16 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
       const mirrorUrl = webSource === 'cnb'
         ? (hit === 'beta' ? DS.cnbTagUrl('beta', 'FuFumidi.Install.exe') : DS.cnbLatestUrl('FuFumidi.Install.exe'))
         : directUrl || null;
-      const [pkg, fallback] = await transactionPackages(resolved, app.getVersion());
-      const plan = {
-        kind: pkg ? (pkg.baseVersion ? 'delta' : 'full') : 'installer',
-        fallbackBytes: fallback ? Number(fallback.asset.size) || 0 : undefined,
-        bytes: Number(pkg ? pkg.asset.size : asset?.size) || 0,
-      };
+      // 全部应用内更新统一交给随包 Kachina 更新器：它有增量/分块下载与自校验，
+      // 这里只给出展示用的体积；更新器缺失时退回完整安装包下载页。
+      const updaterExe = path.join(installRoot(), 'FuFumidi.update.exe');
+      let hasUpdater = false;
+      try { hasUpdater = process.platform === 'win32' && fs.statSync(updaterExe).isFile(); } catch (_) { /* 便携包或缺失 */ }
+      const installAsset = Array.isArray(rel.assets)
+        ? rel.assets.find((a) => a && a.name === 'FuFumidi.Install.exe') : null;
+      const plan = hasUpdater
+        ? { kind: 'kachina', bytes: Number(installAsset && installAsset.size) || Number(asset && asset.size) || 0 }
+        : { kind: 'installer', bytes: Number(asset && asset.size) || 0 };
       return { ok: true, plan, current: app.getVersion(), latest: ver, tag: rel.tag_name, channel: hit, notes: (rel.body || '').slice(0, 500), url: asset ? asset.browser_download_url : null, name: asset ? asset.name : null, mirror: mirrorUrl, source: pref(), webSource };
     } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
   });
@@ -628,36 +533,21 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
     } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
   });
 
-  // Signed 6.8+ update bundles use the local transaction runner.
+  // 应用内更新统一交给随包 Kachina 更新器；这里只做启动前门禁与交接。
   const hasTasks = () => Boolean(require('./taskcenter').peekTaskCenter()?.list().some((task) => task.status === 'running'));
-  const installRoot = () => path.dirname(process.execPath);
-  // The download can take minutes. Require a fresh answer from its own window.
-  function restartBlocker(sender) {
-    if (sender.isDestroyed()) return 'CHECK_FAILED';
-    const id = require('crypto').randomUUID();
-    return new Promise((resolve) => {
-      const finish = (reason) => {
-        clearTimeout(timer);
-        ipcMain.removeListener('update:restartAnswer', answer);
-        resolve(reason);
-      };
-      const answer = (event, nonce, reason) => {
-        if (event.sender !== sender || nonce !== id) return;
-        finish([null, 'PLUGIN_ACTIVE', 'WORK_ACTIVE', 'UNSAVED', 'RECORDING'].includes(reason) ? reason : 'CHECK_FAILED');
-      };
-      const timer = setTimeout(() => finish('CHECK_FAILED'), 8000);
-      ipcMain.on('update:restartAnswer', answer);
-      try { sender.send('update:restartCheck', id); }
-      catch (_) { finish('CHECK_FAILED'); }
-    });
-  }
+  const installRoot = () => process.env.FUFUMIDI_INSTALL_ROOT || path.dirname(process.execPath);
   function previousUpdate() {
     let result = null;
     if (app.isPackaged) {
-      try {
-        const raw = fs.readFileSync(path.join(installRoot(), '.fufumidi-update-result.json'), 'utf8');
-        result = JSON.parse(raw.replace(/^\uFEFF/, ''));
-      } catch (_) { /* Optional cleanup or cache access. */ }
+      // 新版：Kachina 自动更新的结果写在 userData/kachina-update/result.json
+      try { result = KachinaUpdate.readResult(app); } catch (_) { result = null; }
+      // 兼容：7.9.1 及更早版本的事务更新结果（升级过渡期保留读取）
+      if (!result) {
+        try {
+          const raw = fs.readFileSync(path.join(installRoot(), '.fufumidi-update-result.json'), 'utf8');
+          result = JSON.parse(raw.replace(/^\uFEFF/, ''));
+        } catch (_) { /* Optional cleanup or cache access. */ }
+      }
     }
     return result;
   }
@@ -670,124 +560,69 @@ function registerUpdateIpc({ ipcMain, shell, dialog, BrowserWindow, app, path, f
     } catch (_) { /* The temporary directory may not exist until first use. */ }
     return { dataRoot: Paths.dataRoot(), result, downloadFree, hasTasks: hasTasks() };
   });
-  ipcMain.handle('update:launchUpdater', async (event, channel, version) => {
-    if (hasTasks()) return { ok: false, code: 'TASKS_RUNNING' };
+  // 应用内更新统一入口：随包携带的 Kachina 更新器（FuFumidi.update.exe）。
+  // 它按 --source <id> 使用当前通道/下载源对应的源，完成下载、验签（metadata）、
+  // 暂存、原子替换、自动重启与启动确认；失败/超时自动回滚并重启旧版本。
+  // 应用在启动成功后退出，释放文件占用；结果写在 state-dir/result.json。
+  ipcMain.handle('update:launchKachina', async (_e, channel, version) => {
     if (process.platform !== 'win32' || !app.isPackaged) return { ok: false, code: 'MANUAL_INSTALL' };
+    if (hasTasks()) return { ok: false, code: 'TASKS_RUNNING' };
     const releaseFiles = UpdateTransaction.acquire();
     if (!releaseFiles) return { ok: false, code: 'BUSY', error: 'Update already in progress' };
-    let work;
-    let lockedWindow;
-    let handingOff = false;
-    let phase = 'checking';
-    const progress = (state, bytes = 0, total = 0, p) => {
-      if (!event.sender.isDestroyed()) event.sender.send('update:protectionProgress', { phase: state, bytes, total, ...transferStats(p) });
-    };
-    try {
-      const ch = currentChannel() === 'stable' ? 'stable' : normChannel(channel);
-      const release = await resolveRelease(ch, version);
-      const candidate = release?.release;
-      const target = String(candidate?.tag_name || '').replace(/^v/, '');
-      const current = app.getVersion();
-      if (!target || require('semver').valid(target) !== target || target !== version || cmpSemver(target, current) <= 0) return { ok: false, code: 'MANUAL_INSTALL' };
-      const last = previousUpdate();
-      if (last?.phase === 'rollbackFailed') return { ok: false, code: 'RECOVERY_REQUIRED' };
-      if (last?.phase === 'rolledBack' && last.version === target) return { ok: false, code: 'ROLLED_BACK_VERSION' };
-      const root = fs.realpathSync(installRoot());
-      const dataRoot = fs.realpathSync(Paths.dataRoot());
-      fs.accessSync(dataRoot, fs.constants.R_OK);
-      const db = getDb?.();
-      const status = await db.status();
-      // A fresh SQLite library lives in memory until its first write. Snapshotting
-      // it by path would otherwise fail ENOENT and block every update for new users.
-      if (typeof db.ensurePersisted === 'function' && db.ensurePersisted() === false) {
-        throw new Error('当前曲库无法写入磁盘，已中止更新');
-      }
-      const previousDbMode = status.mode;
-      const database = status.mode === 'sqlite' ? status.dbPath : status.jsonPath;
-      const packages = await transactionPackages(release, current);
-      let state;
-      const validating = () => { phase = 'validating'; progress(phase); };
-      for await (const { pkg, dest, cached, manifest } of transactionArchives(packages, target, validating)) {
-        try {
-          if (!cached) {
-            if (!manifest) throw new Error('更新清单缺失或验签信息无效，请使用正式发布页的完整安装包覆盖安装。');
-            // Never resume through a link. Keep ordinary partial files for FastDL.
-            for (const file of [dest, dest + '.part']) {
-              const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-              if (stat && (stat.isSymbolicLink() || (stat.isFile() && stat.nlink !== 1))) fs.unlinkSync(file);
-              else if (stat && !stat.isFile()) throw new Error('更新文件路径已被占用');
-            }
-            const space = fs.statfsSync(path.dirname(dest));
-            if (space.bavail * space.bsize < manifest.size) {
-              return { ok: false, code: 'DOWNLOAD_SPACE', required: manifest.size };
-            }
-            phase = 'downloading';
-            progress(phase);
-            await FastDL.downloadFast({
-              ...transferOptions(release.channel, pkg.downloadUrls || DS.githubMirrorCandidates(pkg.asset.browser_download_url)),
-              dest, expectSize: manifest.size, resumeKey: manifest.sha256, label: pkg.file,
-              onProgress: (p) => progress(phase, p.received || 0, p.total || manifest.size, p),
-            });
-            validating();
-            const verified = await verifyArchive(dest, manifest);
-            if (!verified.ok) {
-              fs.rmSync(dest, { force: true });
-              throw new Error('更新包验签失败，请使用正式发布页的完整安装包覆盖安装。' + (verified.error || ''));
-            }
-          }
-          phase = 'preparing';
-          progress(phase);
-          state = UpdateTransaction.prepare({
-            archive: dest, root, dataRoot, version: target, previousDbMode, database, baseVersion: pkg.baseVersion,
-            customProfile: app.commandLine?.hasSwitch('user-data-dir') === true,
-          });
-          break;
-        } catch (error) {
-          if (error.code === 'ENOSPC') return {
-            ok: false, code: error.volume === 'library' ? 'LIBRARY_SPACE' : 'NO_SPACE', required: error.required,
-          };
-          if (!pkg.baseVersion) throw error;
-          require('./log').write('WARN', 'update differential fallback', error.message);
-          progress('fallback');
-        }
-      }
-      if (!state) return { ok: false, code: 'MANUAL_INSTALL' };
-      work = state.work;
-      progress('staged', state.stagingBytes);
-      const win = BrowserWindow.fromWebContents(event.sender);
-      let blocker = 'CHECK_FAILED';
-      if (win && !win.isDestroyed() && win.isEnabled()) {
-        win.setEnabled(false);
-        lockedWindow = win;
-        blocker = await restartBlocker(event.sender);
-      }
-      if (blocker || hasTasks() || event.sender.isDestroyed()) {
-        fs.rmSync(work, { recursive: true, force: true });
-        return { ok: false, code: blocker || (event.sender.isDestroyed() ? 'CHECK_FAILED' : 'TASKS_RUNNING') };
-      }
-      phase = 'handoff';
-      await UpdateTransaction.launch(state);
-      // PowerShell cold-start can exceed 10s on a loaded/AV-scanning machine; wait longer
-      // before declaring the worker dead (the worker itself still validates state/token).
-      const deadline = Date.now() + 90000;
-      let started = false;
-      while (!started && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        try { started = fs.readFileSync(path.join(work, 'started'), 'utf8') === state.token; } catch (_) { /* Optional cleanup or cache access. */ }
-      }
-      if (!started) throw new Error('Update worker did not start');
-      db.expectUpdateExit(work);
-      handingOff = true;
-      setTimeout(() => app.quit(), 200);
-      return { ok: true, launching: true };
-    } catch (error) {
-      return { ok: false, code: 'UPDATE_FAILED', phase, error: error.message };
-    } finally {
-      if (!handingOff) {
-        releaseFiles();
-        if (lockedWindow && !lockedWindow.isDestroyed()) lockedWindow.setEnabled(true);
-      }
+    const fail = (code, extra = {}) => { releaseFiles(); return { ok: false, code, ...extra }; };
+    const ch = currentChannel() === 'stable' ? 'stable' : normChannel(channel);
+    // 启动更新器前再同步一次随包更新器副本（启动时可能因占用失败或已被外部改动）。
+    let updaterSync;
+    try { updaterSync = KachinaUpdate.syncBundledUpdater({ app }); }
+    catch (error) { updaterSync = { ok: false, error: String((error && error.message) || error) }; }
+    if (updaterSync && updaterSync.ok === false) {
+      return fail('UPDATE_FAILED', { error: '无法同步本机更新器：' + updaterSync.error });
     }
+    const exe = path.join(installRoot(), 'FuFumidi.update.exe');
+    let available = false;
+    try { available = fs.statSync(exe).isFile(); } catch (_) { /* 便携包或未随包携带更新器 */ }
+    if (!available) return fail('COMPAT_MISSING');
+    const last = previousUpdate();
+    if (last && last.phase === 'rollbackFailed') return fail('RECOVERY_REQUIRED');
+    const targetVer = String(version || '').replace(/^v/i, '');
+    if (last && last.phase === 'rolledBack' && targetVer && String(last.version || '') === targetVer) {
+      return fail('ROLLED_BACK_VERSION');
+    }
+    try {
+      const bad = JSON.parse(fs.readFileSync(path.join(KachinaUpdate.stateDir(app), 'bad-versions.json'), 'utf8'));
+      if (Array.isArray(bad) && targetVer && bad.includes(targetVer)) return fail('ROLLED_BACK_VERSION');
+    } catch (_) { /* 尚无坏版本记录 */ }
+    const sourceId = (orderedUpdateSources(ch)[0] || {}).id || sourceIdOf('cnb', ch);
+    let prep;
+    try {
+      prep = await KachinaUpdate.prepareLaunch({ app, db: getDb ? getDb() : null });
+    } catch (error) {
+      return fail('UPDATE_FAILED', { error: String((error && error.message) || error) });
+    }
+    const args = ['-I', '--source', sourceId, '--auto-relaunch', '--state-dir', prep.stateDir, '--confirm-timeout', '90'];
+    for (const file of prep.backupFiles) args.push('--backup-file', file);
+    const { spawn } = require('node:child_process');
+    let child;
+    try {
+      child = spawn(exe, args, { cwd: installRoot(), detached: true, stdio: 'ignore' });
+    } catch (error) {
+      return fail('UPDATE_FAILED', { error: String((error && error.message) || error) });
+    }
+    const started = await new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok) => { if (!settled) { settled = true; resolve(ok); } };
+      child.once('spawn', () => finish(true));
+      child.once('error', (err) => {
+        try { require('./log').write('WARN', 'kachina updater spawn failed', String((err && err.message) || err)); } catch (_) { /* 日志失败不影响流程 */ }
+        finish(false);
+      });
+      // spawn 已经返回但极少数环境不触发 spawn 事件时，不无限等待
+      setTimeout(() => finish(true), 1200);
+    });
+    if (!started) return fail('UPDATE_FAILED', { error: 'Failed to launch Kachina updater' });
+    try { child.unref(); } catch (_) { /* 进程已句柄脱离失败不影响退出 */ }
+    setTimeout(() => { try { app.quit(); } catch (_) { /* 应用即将退出 */ } }, 500);
+    return { ok: true, launching: true, source: sourceId, stateDir: prep.stateDir };
   });
 }
 
