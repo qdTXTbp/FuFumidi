@@ -6,7 +6,7 @@
 
 <p align="center"><strong>English</strong> | <a href="README-CN.md">中文</a> | <a href="README-JA.md">日本語</a></p>
 
-**[7.9.2 release notes (Chinese)](scripts/release-notes-v7.9.2.md)** · Local composition ([ACE Music](https://acemusic.ai)) is new. Back up projects and media before updating; audio stays local.
+**[7.9.3 release notes (Chinese)](scripts/release-notes-v7.9.3.md)** · In-app updates now use the bundled Kachina updater with signed metadata, library backup and automatic rollback. Back up projects and media before updating; audio stays local.
 
 **[7.8.5 release notes (Chinese)](scripts/release-notes-v7.8.5.md)** · Audio stays local. Back up existing projects before updating. The new `.fufu` format cannot open older projects.
 
@@ -48,7 +48,7 @@ Development preview. See GitHub Releases for the latest published build.
 
 ### Install or update
 
-For Windows x64, choose `FuFumidi-Setup-7.9.2.exe` or extract the complete portable archive `FuFumidi-7.9.2-win-x64-unpacked.zip` into a new folder. Check the version on the release page and use its `SHA256SUMS.txt` to verify the download.
+For Windows x64, choose `FuFumidi-Setup-7.9.3.exe` or extract the complete portable archive `FuFumidi-7.9.3-win-x64-unpacked.zip` into a new folder. Check the version on the release page and use its `SHA256SUMS.txt` to verify the download.
 
 Back up projects, drafts, voicebanks and source recordings before opening **Settings → Updates**. Let the app verify and apply update ZIPs. If in-app updates are unavailable, use the full installer. Avoid extracting update ZIPs over your existing installation.
 

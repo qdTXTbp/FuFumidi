@@ -6,7 +6,7 @@
 
 <p align="center"><a href="README.md">English</a> | <strong>中文</strong> | <a href="README-JA.md">日本語</a></p>
 
-**[7.9.2 更新说明](scripts/release-notes-v7.9.2.md)** · 新增本机作曲（[ACE Music](https://acemusic.ai)）。更新前请备份工程和素材，普通音频只在本机管理。
+**[7.9.3 更新说明](scripts/release-notes-v7.9.3.md)** · 应用内更新改用随包 Kachina 更新器，支持元数据验签、曲库备份与失败自动回滚。更新前请备份工程和素材，普通音频只在本机管理。
 
 **[7.8.5 更新说明](scripts/release-notes-v7.8.5.md)** · 普通音频只在本机管理。新版 `.fufu` 与旧工程不兼容，更新前请备份工程和素材。
 
@@ -48,9 +48,9 @@ FuFumidi 是一款 MIDI 桌面工作站。你可以从录音转录、导入 MIDI
 
 ### 安装与升级
 
-Windows x64 首次安装请选择 `FuFumidi-Setup-7.9.2.exe`。便携版 `FuFumidi-7.9.2-win-x64-unpacked.zip` 请完整解压到新目录。以发布页显示的版本为准，可用同版 `SHA256SUMS.txt` 核对文件。
+Windows x64 首次安装请选择 `FuFumidi-Setup-7.9.3.exe`。便携版 `FuFumidi-7.9.3-win-x64-unpacked.zip` 请完整解压到新目录。以发布页显示的版本为准，可用同版 `SHA256SUMS.txt` 核对文件。
 
-升级前请备份工程、草稿、个人声库和原始音频。在「设置 → 更新」检查升级，让应用自行核验并应用更新 ZIP。若无法使用应用内更新，请选完整安装器。请勿手动解压更新 ZIP 覆盖程序目录。
+升级前请备份工程、草稿、个人声库和原始音频。在「设置 → 更新」检查升级，由随包更新器校验签名、替换文件并等待新版本启动确认，失败会自动回滚程序与曲库。若无法使用应用内更新，请选完整安装器。
 
 ### 使用指南
 
