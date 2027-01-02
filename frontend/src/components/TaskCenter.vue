@@ -277,7 +277,7 @@ function fmtProgress(p) { return Math.max(0, Math.min(100, Math.round((Number(p)
 function fmtDur(ms) { const s = Math.max(0, Math.round((Number(ms) || 0) / 1000)); return s < 60 ? s + 's' : Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 function elapsed(it) { return fmtDur((it.endedAt || now.value) - it.startedAt); }
 function eta(it) {
-  if (it.status !== 'running' || it.inference?.position) return '';
+  if (it.status !== 'running' || it.inference?.position || it.kind === 'aceInstall') return '';
   const p = Number(it.progress) || 0, start = it.inference?.startedAt ?? it.startedAt;
   if (p <= 0 || p >= 1 || now.value <= start) return '';
   return t('剩余约 ') + fmtDur((now.value - start) / p * (1 - p));

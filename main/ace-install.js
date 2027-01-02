@@ -597,6 +597,10 @@ function createAceInstaller({ FastDL, sha256File, dataRoot, cliLock=CLI_LOCK, ru
     const src = SOURCES.has(source) ? source : 'auto';
     const envBase = { ...process.env, ...(env || {}) };
     const envRuntime = runtimeRoot ? { ...envBase, ACEMUSIC_RUNTIME_DIR: runtimeRoot } : envBase;
+    // CNB hosts CLI/model assets, while upstream setup selects its Python mirrors independently.
+    // Keep automatic mode and existing cache/runtime paths; explicitly honor domestic/official selection.
+    const setupSource = src === 'cnb' || src === 'modelscope' ? 'mirror' : src === 'huggingface' ? 'official' : (envRuntime.ACEMUSIC_DOWNLOAD_SOURCE || 'auto');
+    const envSetup = { ...envRuntime, ACEMUSIC_DOWNLOAD_SOURCE: setupSource };
     const out = { cli: '', runtime: '', models: '', version: '' };
     let cli = dirs && dirs.cli ? dirs.cli : '';
     const hadSteps = new Set();
@@ -620,20 +624,17 @@ function createAceInstaller({ FastDL, sha256File, dataRoot, cliLock=CLI_LOCK, ru
         hadSteps.add('runtime');
         if (!cli) throw new Error('缺少 acemusic 命令行，无法准备 Python 环境');
         if (runtimeRoot && runtimeReady(runtimeRoot)) { send(at(1), 'Python 运行环境已就绪'); continue; }
-        send(at(0), '准备 Python 运行环境（下载依赖，首次约数分钟）…');
-        let tick = 0;
+        const setupLabel = setupSource === 'mirror' ? '国内 Python/PyTorch 镜像优先' : setupSource === 'official' ? '官方 Python/PyTorch 源' : '自动选择 Python/PyTorch 源';
+        // uv setup reports activities, not aggregate bytes. Do not manufacture progress from log count.
+        send(at(0), '准备 Python 运行环境（' + setupLabel + '，复用已有缓存；进度待定）…');
+        const reportSetup = (line) => {
+          const clean = String(line || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').trim();
+          if (clean) send(at(0), clean.slice(0, 120));
+        };
         const result = await run(cli, ['setup'], {
-          ctrl, guard, env: envRuntime,
-          onStderr: (line) => {
-            const clean = String(line || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').trim();
-            if (!clean) return;
-            tick = Math.min(0.92, tick + 0.03);
-            send(at(tick), clean.slice(0, 120));
-          },
-          onLine: (line) => {
-            const clean = String(line || '').trim();
-            if (clean) { tick = Math.min(0.94, tick + 0.03); send(at(tick), clean.slice(0, 120)); }
-          },
+          ctrl, guard, env: envSetup,
+          onStderr: reportSetup,
+          onLine: reportSetup,
         });
         if (result.code !== 0) throw new Error('Python 运行环境准备失败：' + (lastLine(result.stderr) || ('exit ' + result.code)));
         if (runtimeRoot && !runtimeReady(runtimeRoot)) throw new Error('Python 运行环境未就绪（未找到 ready 标记）');

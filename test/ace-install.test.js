@@ -504,3 +504,38 @@ test('ACE 0.4.4 命令行默认从 CNB 自建仓下载，三平台归档与上�
   assert.ok(I.cliDownloadUrls('acemusic-linux-x86_64.tar.gz')[0].endsWith('/acemusic-0.4.4-linux-x86_64.tar.gz'));
   assert.ok(I.cliDownloadUrls('acemusic-darwin-arm64.tar.gz')[0].endsWith('/acemusic-0.4.4-darwin-arm64.tar.gz'));
 });
+
+test('ACE setup honors mirror selection and reports only real stage completion', async () => {
+  const cases = [
+    ['cnb', 'official', 'mirror'],
+    ['modelscope', 'official', 'mirror'],
+    ['huggingface', 'mirror', 'official'],
+    ['auto', 'mirror', 'mirror'],
+    ['auto', '', 'auto'],
+  ];
+  for (const [source, configured, expected] of cases) {
+    const reports = [];
+    let setupCalls = 0;
+    const installer = I.createAceInstaller({
+      FastDL: {}, sha256File: fakeSha, dataRoot: () => '.',
+      runTool: async (exe, args, opts) => {
+        setupCalls++;
+        assert.deepEqual(args, ['setup']);
+        assert.equal(opts.env.ACEMUSIC_DOWNLOAD_SOURCE, expected);
+        assert.equal(opts.env.UV_CACHE_DIR, 'existing-cache');
+        opts.onLine('Downloaded torch');
+        opts.onStderr('Downloaded scipy');
+        return { code: 0, stdout: '', stderr: '' };
+      },
+    });
+    await installer.install({
+      steps: ['runtime'], dirs: { cli: 'acemusic.exe' }, source,
+      env: { ACEMUSIC_DOWNLOAD_SOURCE: configured, UV_CACHE_DIR: 'existing-cache' },
+      report: (r) => reports.push(r),
+    });
+    assert.equal(setupCalls, 1);
+    assert.equal(reports.filter((r) => r.text.startsWith('Downloaded')).length, 2);
+    assert.ok(reports.filter((r) => r.text.startsWith('Downloaded')).every((r) => r.percent === 0));
+    assert.equal(reports.at(-1).percent, 100);
+  }
+});
