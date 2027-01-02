@@ -210,7 +210,7 @@ test('安装编排：下载并校验 CLI，执行 setup 与模型下载，进度
   assert.ok(res.version.includes('0.4.4'));
 
   const fast = h.calls.fast[0];
-  assert.equal(fast.urls[0], 'https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/download/v0.4.4/acemusic-windows-amd64.zip', '默认锁定 0.4.4，不跟随 latest');
+  assert.equal(fast.urls[0], 'https://cnb.cool/FuFuCloud-mirror/Models/-/releases/download/model-packs-v1/acemusic-0.4.4-windows-amd64.zip', '默认锁定 0.4.4 且优先 CNB 自建仓，不跟随 latest');
   assert.equal(fast.maxSize, 256 * 1024 * 1024);
   const progress = h.calls.tool.find((c) => c.args[0] === 'download');
   assert.ok(progress.args.includes('--source'));
@@ -450,4 +450,57 @@ test('Flash CNB uses the selected LM and a pinned manifest with upstream fallbac
   }
   assert.equal(plan('int8','auto').find(f=>f.key==='dit/config.json').urls.length,3);
   assert.throws(()=>plan('../../test','auto'));
+});
+
+test('ACE 0.4.4 命令行默认从 CNB 自建仓下载，三平台归档与上游兜底都在', async (t) => {
+  const CNB = 'https://cnb.cool/FuFuCloud-mirror/Models/-/releases/download/model-packs-v1/acemusic-0.4.4-windows-amd64.zip';
+  assert.equal(I.cnbCliUrl('acemusic-windows-amd64.zip'), CNB);
+  assert.equal(I.cnbCliUrl('acemusic-linux-x86_64.tar.gz'), 'https://cnb.cool/FuFuCloud-mirror/Models/-/releases/download/model-packs-v1/acemusic-0.4.4-linux-x86_64.tar.gz');
+  assert.equal(I.cnbCliUrl('acemusic-darwin-arm64.tar.gz'), 'https://cnb.cool/FuFuCloud-mirror/Models/-/releases/download/model-packs-v1/acemusic-0.4.4-darwin-arm64.tar.gz');
+  const urls = I.cliDownloadUrls('acemusic-windows-amd64.zip');
+  assert.equal(urls[0], CNB, '固定 0.4.4 默认把 CNB 自建仓排为第一候选');
+  assert.ok(urls.some((u) => u.startsWith('https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/download/v0.4.4/')));
+  const old = process.env.FUFUMIDI_ACE_CLI_VERSION;
+  process.env.FUFUMIDI_ACE_CLI_VERSION = '0.5.1';
+  try { assert.equal(I.cnbCliUrl('acemusic-windows-amd64.zip'), ''); }
+  finally {
+    if (old === undefined) delete process.env.FUFUMIDI_ACE_CLI_VERSION;
+    else process.env.FUFUMIDI_ACE_CLI_VERSION = old;
+  }
+
+  const root = tmpDir(t);
+  const dataRoot = path.join(root, 'data');
+  let last = null;
+  const FastDL = {
+    checkDiskSpace: () => ({ ok: true }),
+    downloadBuffer: async () => { throw new Error('固定版本不应联网取校验值'); },
+    async downloadFast(req) {
+      last = req;
+      fs.mkdirSync(path.dirname(req.dest), { recursive: true });
+      fs.writeFileSync(req.dest, makeZip());
+      return { size: fs.statSync(req.dest).size, total: fs.statSync(req.dest).size };
+    },
+  };
+  const installer = I.createAceInstaller({
+    FastDL,
+    sha256File: async () => 'fbe5b9e5c09e906ddbc8ee8b6d4da29b1766ed8e12ae1ba3868c26d37539beba',
+    dataRoot: () => dataRoot,
+    runTool: async (exe, args) => (args[0] === '--version'
+      ? { code: 0, stdout: 'acemusic 0.4.4', stderr: '' }
+      : { code: 0, stdout: '', stderr: '' }),
+    platform: 'win32', arch: 'x64',
+  });
+  const res = await installer.install({
+    steps: ['cli'],
+    dirs: { cli: installer.managedCliPath() },
+    ctrl: new AbortController(), guard: { aborted: false },
+  });
+  assert.equal(res.ok, true);
+  assert.ok(last, '应调用 downloadFast');
+  assert.equal(last.preferredUrl, CNB, 'CNB 地址应作为首选下载地址');
+  assert.equal(last.urls[0], CNB);
+  assert.equal(last.expectSize, 8708765);
+  assert.equal(last.expectedSha256, 'fbe5b9e5c09e906ddbc8ee8b6d4da29b1766ed8e12ae1ba3868c26d37539beba');
+  assert.ok(I.cliDownloadUrls('acemusic-linux-x86_64.tar.gz')[0].endsWith('/acemusic-0.4.4-linux-x86_64.tar.gz'));
+  assert.ok(I.cliDownloadUrls('acemusic-darwin-arm64.tar.gz')[0].endsWith('/acemusic-0.4.4-darwin-arm64.tar.gz'));
 });

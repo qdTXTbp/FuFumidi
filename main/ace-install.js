@@ -339,12 +339,46 @@ async function findFile(root, name, depth) {
  *   dataRoot(): 应用数据根目录
  *   runTool(exe, args, opts): 可替换的命令执行器（默认 runTool）
  */
-// 0.4.4 Windows asset checked against both GitHub release digest and .sha256.
+// 0.4.4 预编译命令行已镜像到 CNB 自建模型仓库（FuFuCloud-mirror/Models@model-packs-v1），
+// 三个平台归档均与上游 GitHub Release 的 size + sha256 核对过；国内默认走 CNB。
+const CNB_CLI_VERSION = '0.4.4';
+const CNB_CLI_ASSETS = {
+  'acemusic-windows-amd64.zip': 'acemusic-0.4.4-windows-amd64.zip',
+  'acemusic-linux-x86_64.tar.gz': 'acemusic-0.4.4-linux-x86_64.tar.gz',
+  'acemusic-darwin-arm64.tar.gz': 'acemusic-0.4.4-darwin-arm64.tar.gz',
+};
 const CLI_LOCK = {
   '0.4.4/acemusic-windows-amd64.zip': {
     size:8708765, sha256:'fbe5b9e5c09e906ddbc8ee8b6d4da29b1766ed8e12ae1ba3868c26d37539beba',
   },
+  '0.4.4/acemusic-linux-x86_64.tar.gz': {
+    size:9178637, sha256:'4ed1e0592d9155d9fdc27cb68340428e2e141c0feb3c63147d2780dd3488f5fe',
+  },
+  '0.4.4/acemusic-darwin-arm64.tar.gz': {
+    size:8766238, sha256:'77ea72d336dfb01c4fd33ee30a4965b3816435d54af7576409b49bfba7a10c65',
+  },
 };
+/** 固定版本 0.4.4 在 CNB 自建仓的下载地址；其它版本或未知资产返回空串（回退上游 GitHub）。 */
+function cnbCliUrl(assetName, version = aceCliVersion()) {
+  if (version !== CNB_CLI_VERSION) return '';
+  const asset = CNB_CLI_ASSETS[assetName];
+  if (!asset) return '';
+  try {
+    const MS = require('./model-sources');
+    return MS.cnbReleaseUrl(MS.PACKS_TAG, asset);
+  } catch (e) { return ''; }
+}
+/** 命令行下载候选地址：CNB 自建仓优先（下载源选“国外/GitHub”时排到最后），其余为上游 GitHub 及加速镜像。 */
+function cliDownloadUrls(assetName) {
+  const urls = cliReleaseUrls(assetName);
+  const mirror = cnbCliUrl(assetName);
+  if (!mirror) return urls;
+  let preferGithub = false;
+  try { preferGithub = require('./model-sources').currentSource() === 'github'; } catch (e) { preferGithub = false; }
+  if (preferGithub) { if (!urls.includes(mirror)) urls.push(mirror); }
+  else urls.unshift(mirror);
+  return [...new Set(urls)];
+}
 function createAceInstaller({ FastDL, sha256File, dataRoot, cliLock=CLI_LOCK, runTool: run = runTool, platform = process.platform, arch = process.arch }) {
   /**
    * 并发向所有候选源取安装包校验值：直连 GitHub + 各加速镜像的 `.sha256` 文件，
@@ -475,19 +509,13 @@ function createAceInstaller({ FastDL, sha256File, dataRoot, cliLock=CLI_LOCK, ru
       try { fs.unlinkSync(archive); } catch (e) { /* 覆盖下载会处理 */ }
     }
     if (!valid) {
-      const urls = cliReleaseUrls(asset.name);
-      const sources = require('./model-sources');
-      if (pin && aceCliVersion()==='0.4.4' && asset.name==='acemusic-windows-amd64.zip') {
-        const mirror = sources.cnbReleaseUrl(sources.PACKS_TAG,'acemusic-0.4.4-windows-amd64.zip');
-        if (sources.currentSource()==='github') urls.push(mirror);
-        else urls.unshift(mirror);
-      }
+      const urls = cliDownloadUrls(asset.name);
       const prefer = preferred && urls.includes(preferred) ? preferred : urls[0];
       let servedHost = '';
       await FastDL.downloadFast({
         urls,
         dest: archive,
-        preferredUrl: pin ? undefined : prefer,
+        preferredUrl: prefer,
         measureRoutes:true,
         ...(pin ? {singleStream:true,expectSize:pin.size,expectedSha256:expected,resumeKey:expected} : {}),
         headers: { 'user-agent': 'FuFumidi' },
@@ -681,9 +709,12 @@ module.exports = {
   SOURCES,
   DISK_NEED,
   ACE_CLI_VERSION_PIN,
+  CNB_CLI_ASSETS,
   aceCliVersion,
   cliAssetFor,
   cliReleaseUrls,
+  cnbCliUrl,
+  cliDownloadUrls,
   managedBase,
   managedCliPath,
   parseSha256,
